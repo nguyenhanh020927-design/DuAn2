@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard Quản lí Điểm Sinh viên</title>
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #f3f6fb;
+      color: #172033;
+    }
+    .container { max-width: 1180px; margin: auto; padding: 24px; }
+    h1 { margin: 0 0 16px; font-size: 1.75rem; color: #0b5cad; }
+    .toolbar, .card, .kpis article {
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.07);
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .toolbar-group { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    select, input[type="file"] {
+      padding: 8px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      background: #fff;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      margin: 16px 0;
+    }
+    .kpis b, .kpis span { display: block; }
+    .kpis b { font-size: 1.75rem; color: #1d4ed8; margin-bottom: 4px; }
+    .kpis span { font-size: 0.9rem; color: #475569; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    .chart-box { width: 100%; height: 380px; }
+    .table-wrap { margin-top: 16px; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+    th { background: #f8fafc; color: #334155; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .pass { background: #dcfce7; color: #166534; }
+    .fail { background: #fee2e2; color: #991b1b; }
+    @media (max-width: 820px) {
+      .kpis, .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <h1>Dashboard Quản lí Điểm Sinh viên</h1>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <label for="classFilter"><strong>Lớp:</strong></label>
+        <select id="classFilter" onchange="render()"></select>
+      </div>
+      <div class="toolbar-group">
+        <label for="csvInput"><strong>Tải CSV mới (tùy chọn):</strong></label>
+        <input type="file" id="csvInput" accept=".csv" onchange="handleFileUpload(event)">
+      </div>
+    </div>
+
+    <section class="kpis">
+      <article><b id="kpiCount">0</b><span>Sinh viên</span></article>
+      <article><b id="kpiMean">0</b><span>Điểm trung bình</span></article>
+      <article><b id="kpiMax">0</b><span>Điểm cao nhất</span></article>
+      <article><b id="kpiPass">0%</b><span>Tỉ lệ đạt</span></article>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <div id="histChart" class="chart-box"></div>
+      </article>
+      <article class="card">
+        <div id="barChart" class="chart-box"></div>
+      </article>
+    </section>
+
+    <section class="card table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Mã SV</th>
+            <th>Họ tên</th>
+            <th>Lớp</th>
+            <th>Chuyên cần</th>
+            <th>Bài tập</th>
+            <th>Giữa kỳ</th>
+            <th>Cuối kỳ</th>
+            <th>Tổng kết</th>
+            <th>Xếp loại</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    const SAMPLE_CSV = `student_id,full_name,class_name,attendance,assignment,midterm,final
+SV001,Nguyen Van An,CTK46A,9.0,8.0,7.5,8.0
+SV002,Tran Thi Binh,CTK46A,8.0,7.0,6.5,7.0
+SV003,Le Minh Chau,CTK46B,6.0,5.5,4.0,4.5
+SV004,Pham Gia Huy,CTK46B,10.0,9.0,8.5,9.0
+SV005,Vo Thanh Lam,CTK46A,5.0,4.5,3.5,3.0
+SV006,Do Minh Ngoc,CTK46B,8.5,8.0,7.0,7.5`;
+
+    let allStudents = [];
+
+    function classify(score) {
+      if (score < 4.0) return "Kem";
+      if (score < 5.5) return "Yeu";
+      if (score < 7.0) return "Trung binh";
+      if (score < 8.5) return "Kha";
+      return "Gioi";
+    }
+
+    function parseCSV(text) {
+      const lines = text.trim().split(/\r?\n/).filter(Boolean);
+      if (lines.length < 2) return [];
+      const headers = lines[0].split(",").map(h => h.trim());
+      const mapById = new Map();
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i].split(",").map(c => c.trim());
+        if (cols.length < 7) continue;
+        const row = {};
+        headers.forEach((h, idx) => row[h] = cols[idx]);
+
+        const att = Number(row.attendance);
+        const asg = Number(row.assignment);
+        const mid = Number(row.midterm);
+        const fin = Number(row.final);
+        const scores = [att, asg, mid, fin];
+
+        if (scores.some(v => Number.isNaN(v) || v < 0 || v > 10)) continue;
+
+        const total = Number((0.10 * att + 0.20 * asg + 0.30 * mid + 0.40 * fin).toFixed(2));
+        mapById.set(row.student_id, {
+          student_id: row.student_id,
+          full_name: row.full_name,
+          class_name: row.class_name,
+          attendance: att,
+          assignment: asg,
+          midterm: mid,
+          final: fin,
+          total_score: total,
+          classification: classify(total),
+          status: total >= 4.0 ? "Dat" : "Khong dat"
+        });
+      }
+      return Array.from(mapById.values());
+    }
+
+    function populateClasses() {
+      const select = document.getElementById("classFilter");
+      const classes = [...new Set(allStudents.map(s => s.class_name))].sort();
+      select.innerHTML = `<option value="">Tất cả</option>` +
+        classes.map(c => `<option value="${c}">${c}</option>`).join("");
+    }
+
+    function render() {
+      const selectedClass = document.getElementById("classFilter").value;
+      const data = selectedClass
+        ? allStudents.filter(s => s.class_name === selectedClass)
+        : allStudents;
+
+      const count = data.length;
+      const mean = count ? (data.reduce((a, b) => a + b.total_score, 0) / count).toFixed(2) : "0";
+      const max = count ? Math.max(...data.map(s => s.total_score)).toFixed(2) : "0";
+      const passRate = count ? ((data.filter(s => s.total_score >= 4.0).length / count) * 100).toFixed(2) : "0";
+
+      document.getElementById("kpiCount").textContent = count;
+      document.getElementById("kpiMean").textContent = mean;
+      document.getElementById("kpiMax").textContent = max;
+      document.getElementById("kpiPass").textContent = passRate + "%";
+
+      Plotly.newPlot("histChart", [{
+        x: data.map(s => s.total_score),
+        type: "histogram",
+        xbins: { start: 0, end: 10, size: 1 },
+        marker: { color: "#2563eb", line: { color: "#ffffff", width: 1 } }
+      }], {
+        title: "Phân phối điểm tổng kết",
+        xaxis: { title: "Điểm tổng kết", range: [0, 10] },
+        yaxis: { title: "Số sinh viên", dtick: 1 },
+        margin: { l: 48, r: 20, t: 48, b: 44 }
+      }, { responsive: true, displayModeBar: false });
+
+      const order = ["Kem", "Yeu", "Trung binh", "Kha", "Gioi"];
+      const counts = order.map(label => data.filter(s => s.classification === label).length);
+      const colors = ["#dc2626", "#f97316", "#eab308", "#2563eb", "#16a34a"];
+
+      Plotly.newPlot("barChart", [{
+        x: order,
+        y: counts,
+        type: "bar",
+        marker: { color: colors }
+      }], {
+        title: "Số sinh viên theo xếp loại",
+        xaxis: { title: "Xếp loại" },
+        yaxis: { title: "Số sinh viên", dtick: 1 },
+        margin: { l: 48, r: 20, t: 48, b: 44 }
+      }, { responsive: true, displayModeBar: false });
+
+      document.getElementById("tableBody").innerHTML = data.map(s => `
+        <tr>
+          <td>${s.student_id}</td>
+          <td>${s.full_name}</td>
+          <td>${s.class_name}</td>
+          <td>${s.attendance.toFixed(1)}</td>
+          <td>${s.assignment.toFixed(1)}</td>
+          <td>${s.midterm.toFixed(1)}</td>
+          <td>${s.final.toFixed(1)}</td>
+          <td><strong>${s.total_score.toFixed(2)}</strong></td>
+          <td>${s.classification}</td>
+          <td><span class="badge ${s.status === "Dat" ? "pass" : "fail"}">${s.status}</span></td>
+        </tr>
+      `).join("");
+    }
+
+    function handleFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        const parsed = parseCSV(e.target.result);
+        if (parsed.length) {
+          allStudents = parsed;
+          populateClasses();
+          render();
+        } else {
+          alert("File CSV không đúng định dạng cột hoặc không có dữ liệu hợp lệ.");
+        }
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
+    async function init() {
+      try {
+        const res = await fetch("scores.csv");
+        if (!res.ok) throw new Error();
+        allStudents = parseCSV(await res.text());
+      } catch {
+        allStudents = parseCSV(SAMPLE_CSV);
+      }
+      populateClasses();
+      render();
+    }
+
+    init();
+  </script>
+</body>
+</html>
